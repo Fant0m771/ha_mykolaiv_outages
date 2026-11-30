@@ -50,7 +50,9 @@ One device per queue, with these entities (names follow your Home Assistant lang
 
 ### Installation
 
-**HACS**: HACS → ⋮ → Custom repositories → add this repository as *Integration* → install **Mykolaivoblenergo Outages** → restart Home Assistant.
+**HACS** (recommended): HACS → search for **Mykolaivoblenergo Outages** → Download → restart Home Assistant. Or use the [My Home Assistant link](https://my.home-assistant.io/redirect/hacs_repository/?owner=Fant0m771&repository=ha_mykolaiv_outages&category=integration) (the badge at the top).
+
+**HACS (custom repository)**: only needed to test a branch before it reaches HACS — HACS → ⋮ → Custom repositories → add this repository as *Integration*, then download as above.
 
 **Manual**: copy `custom_components/mykolaiv_outages` to `config/custom_components/` and restart.
 
@@ -166,7 +168,7 @@ Entity IDs depend on the entry title and language; check yours under the device.
 | Календар | **Відключення** | подія на кожне відключення | `cached` |
 | Подія | **Графік** | `schedule_published`, `schedule_changed` | `day`, `date`, `schedule` |
 
-Встановлення: через HACS (custom repository, тип *Integration*) або скопіюйте `custom_components/mykolaiv_outages` у `config/custom_components/` і перезапустіть Home Assistant. Далі: Налаштування → Пристрої та служби → Додати інтеграцію → **Mykolaivoblenergo Outages**.
+Встановлення: у HACS знайдіть **Mykolaivoblenergo Outages** → Download → перезапустіть Home Assistant (або скопіюйте `custom_components/mykolaiv_outages` у `config/custom_components/` вручну). Далі: Налаштування → Пристрої та служби → Додати інтеграцію → **Mykolaivoblenergo Outages**.
 
 **Шаблон сповіщень** (кнопка нижче): попередження за N хвилин до відключення, зникнення та відновлення світла, графік на завтра та зміни графіка. Кожне сповіщення можна вимкнути. Якщо у вас є власний сенсор світла (наприклад, вхід мережі інвертора), оберіть його в полі **Your power sensor**: тоді попередження перед відключенням не надсилається, коли цей сенсор уже бачить, що світла немає. Так само не надсилається запізніле «світло зникло/є» від Обленерго, якщо ваш сенсор уже це побачив (крім аварійних відключень). А якщо Обленерго повідомляє про відключення, а ваш сенсор ще бачить світло (або навпаки), сповіщення так і скаже: «⚠️ Обленерго: відключення … Але за вашим сенсором світло ще є.» У полі **Send notification** додайте дію надсилання з `{{ title }}` і `{{ message }}`, наприклад `telegram_bot.send_message` у ваш Telegram-канал або `notify.mobile_app_<телефон>`.
 
