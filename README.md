@@ -69,6 +69,7 @@ type: custom:mykolaiv-outages-card
 device: <device id>          # chosen in the visual editor
 title: Home                  # optional
 show_tomorrow: true          # optional
+show_cursor_time: true       # optional: time and countdown above the "now" marker
 power_entity: binary_sensor.inverter_grid   # optional
 ```
 

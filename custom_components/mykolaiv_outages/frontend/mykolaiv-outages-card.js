@@ -32,6 +32,8 @@ const TEXT = {
     checked: "Checked",
     lasts: "lasts",
     in: "in",
+    until_off: "outage in",
+    until_on: "power back in",
     today: "Today",
     tomorrow: "Tomorrow",
     tomorrow_pending: "Not published yet",
@@ -54,6 +56,7 @@ const TEXT = {
     device: "Queue device",
     title: "Title (optional)",
     show_tomorrow: "Show tomorrow",
+    show_cursor_time: "Time above the cursor",
     power_entity: "Your power sensor (optional)",
     power_entity_helper:
       "For example the inverter's grid sensor: on means power. The card's status follows it; the schedule still comes from the operator.",
@@ -87,6 +90,8 @@ const TEXT = {
     checked: "Перевірено",
     lasts: "триватиме",
     in: "через",
+    until_off: "до відключення",
+    until_on: "до ввімкнення",
     today: "Сьогодні",
     tomorrow: "Завтра",
     tomorrow_pending: "Ще не опубліковано",
@@ -109,6 +114,7 @@ const TEXT = {
     device: "Пристрій черги",
     title: "Заголовок (необов'язково)",
     show_tomorrow: "Показувати завтра",
+    show_cursor_time: "Час над курсором",
     power_entity: "Власний сенсор світла (необов'язково)",
     power_entity_helper:
       "Наприклад, сенсор мережі інвертора: on означає, що світло є. Стан на картці береться з нього, графік як і раніше від обленерго.",
@@ -209,6 +215,52 @@ function slotTime(index) {
   return index === 48 ? "24:00" : `${String(Math.floor(index / 2)).padStart(2, "0")}:${index % 2 ? "30" : "00"}`;
 }
 
+const isOutageKind = (kind) => kind === "off" || kind === "confirmed";
+
+/** How long until the next on↔off change, searching today then tomorrow; "" if none known. */
+function untilChange(now, today, nextSlots, t) {
+  const mins = kyivMinutes(now);
+  const slot = Math.min(47, Math.floor(mins / 30));
+  const current = isOutageKind(today[slot]);
+  let at = null;
+  let toOff = null;
+  for (let i = slot + 1; i < 48; i++) {
+    if (isOutageKind(today[i]) !== current) {
+      at = i;
+      toOff = isOutageKind(today[i]);
+      break;
+    }
+  }
+  if (at === null && nextSlots) {
+    for (let i = 0; i < 48; i++) {
+      if (isOutageKind(nextSlots[i]) !== current) {
+        at = 48 + i;
+        toOff = isOutageKind(nextSlots[i]);
+        break;
+      }
+    }
+  }
+  if (at === null) return "";
+  return `${toOff ? t.until_off : t.until_on} ${duration((at * 30 - mins) * 60000, t)}`;
+}
+
+/** The now cursor with a label above it: the exact time (no seconds) and, when
+    known, the countdown to the next change. The label hugs the bar edges so it
+    never spills out of the card at the start or end of the day. */
+function markerHtml(current, time, sub) {
+  const pos = (current * 100).toFixed(2);
+  const align =
+    current < 0.12
+      ? "left:0;text-align:left"
+      : current > 0.88
+        ? "right:0;text-align:right"
+        : `left:${pos}%;transform:translateX(-50%);text-align:center`;
+  const label = `<div class="now-label" style="${align}"><b>${time}</b>${
+    sub ? `<span>${sub}</span>` : ""
+  }</div>`;
+  return `${label}<div class="now" style="left:${pos}%"></div>`;
+}
+
 /** Periods from 48 half-hour kinds (the card picker preview has slots only). */
 function periodsFromSlots(slots) {
   const periods = [];
@@ -281,7 +333,7 @@ class MykolaivOutagesCard extends HTMLElement {
   }
 
   setConfig(config) {
-    this._config = { show_tomorrow: true, ...config };
+    this._config = { show_tomorrow: true, show_cursor_time: true, ...config };
     this._renderKey = "";
     this._render();
   }
@@ -494,7 +546,7 @@ class MykolaivOutagesCard extends HTMLElement {
         ${
           noSchedules
             ? this._unscheduled(dayLabel(now, t, this._hass), t, now, data.actual)
-            : this._timeline(t.today, dayLabel(now, t, this._hass), data.today, data.todayPublished, t, now, data.todaySummary)
+            : this._timeline(t.today, dayLabel(now, t, this._hass), data.today, data.todayPublished, t, now, data.todaySummary, data.tomorrowPublished ? data.tomorrow : null)
         }
         ${
           noSchedules || this._config.show_tomorrow === false
@@ -676,7 +728,7 @@ class MykolaivOutagesCard extends HTMLElement {
       </div>`;
   }
 
-  _timeline(name, date, slots, published, t, now, summary) {
+  _timeline(name, date, slots, published, t, now, summary, nextSlots) {
     const head = `<div class="day"><span>${name}</span><span class="date">${date}</span></div>`;
     if (!published) {
       return `<div class="timeline">${head}<div class="pending">${t.tomorrow_pending}</div></div>`;
@@ -694,10 +746,15 @@ class MykolaivOutagesCard extends HTMLElement {
         return `<div class="cell ${kind}${past}" title="${start}–${end} · ${t[kind]}"></div>`;
       })
       .join("");
+    const showLabel = current !== null && this._config.show_cursor_time !== false;
     const marker =
-      current === null ? "" : `<div class="now" style="left:${(current * 100).toFixed(2)}%"></div>`;
+      current === null
+        ? ""
+        : showLabel
+          ? markerHtml(current, clock(now), untilChange(now, slots, nextSlots, t))
+          : `<div class="now" style="left:${(current * 100).toFixed(2)}%"></div>`;
     return `
-      <div class="timeline">
+      <div class="timeline${showLabel ? " has-marker" : ""}">
         ${head}
         <div class="bar">${cells}${marker}</div>
         <div class="ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
@@ -720,10 +777,14 @@ class MykolaivOutagesCard extends HTMLElement {
         slot.kind === "was-off" ? `${t.was_off} ${slot.off}` : slot.kind === "was-on" ? t.was_on : t.elapsed;
       return `<div class="cell ${slot.kind}" title="${range} · ${note}"></div>`;
     }).join("");
+    const showLabel = this._config.show_cursor_time !== false;
+    const marker = showLabel
+      ? markerHtml(current, clock(now), "")
+      : `<div class="now" style="left:${(current * 100).toFixed(2)}%"></div>`;
     return `
-      <div class="timeline">
+      <div class="timeline${showLabel ? " has-marker" : ""}">
         <div class="day"><span>${label}</span><span class="date">${date}</span></div>
-        <div class="bar">${cells}<div class="now" style="left:${(current * 100).toFixed(2)}%"></div></div>
+        <div class="bar">${cells}${marker}</div>
         <div class="ticks"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
       </div>`;
   }
@@ -768,11 +829,12 @@ class MykolaivOutagesCardEditor extends HTMLElement {
       this.appendChild(this._form);
     }
     this._form.hass = this._hass;
-    this._form.data = { show_tomorrow: true, ...this._config };
+    this._form.data = { show_tomorrow: true, show_cursor_time: true, ...this._config };
     this._form.schema = [
       { name: "device", selector: { device: { integration: DOMAIN } } },
       { name: "title", selector: { text: {} } },
       { name: "show_tomorrow", selector: { boolean: {} } },
+      { name: "show_cursor_time", selector: { boolean: {} } },
       {
         name: "power_entity",
         selector: { entity: { domain: ["binary_sensor", "input_boolean", "switch"] } },
@@ -864,6 +926,11 @@ const STYLE = `
       var(--mo-divider, rgba(76, 175, 80, 0.6)) 0 2px, transparent 2px 5px); box-shadow: inset 0 0 0 1px var(--mo-divider, rgba(76, 175, 80, 0.6)); }
   .now { position: absolute; top: -3px; bottom: -3px; width: 2px; margin-left: -1px; border-radius: 1px;
          background: var(--primary-text-color); box-shadow: 0 0 0 2px var(--card-background-color, #fff); }
+  .timeline.has-marker .bar { margin-top: 32px; }
+  .now-label { position: absolute; bottom: calc(100% + 5px); display: flex; flex-direction: column;
+               line-height: 1.15; white-space: nowrap; pointer-events: none;
+               font-size: 11px; color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
+  .now-label b { font-size: 12px; font-weight: 700; color: var(--primary-text-color); }
   .ticks { display: flex; justify-content: space-between; font-size: 10px; margin-top: 3px;
            color: var(--secondary-text-color); font-variant-numeric: tabular-nums; }
   .pending { font-size: 13px; color: var(--secondary-text-color); padding: 10px 12px; border-radius: 10px;
