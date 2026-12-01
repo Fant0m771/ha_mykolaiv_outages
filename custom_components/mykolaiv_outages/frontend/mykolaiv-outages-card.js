@@ -241,7 +241,10 @@ function untilChange(now, today, nextSlots, t) {
     }
   }
   if (at === null) return "";
-  return `${toOff ? t.until_off : t.until_on} ${duration((at * 30 - mins) * 60000, t)}`;
+  // Count from the exact moment (seconds included), like the hero's countdown,
+  // so the two never disagree by a minute within the same half-hour.
+  const msSinceMidnight = mins * 60000 + now.getSeconds() * 1000 + now.getMilliseconds();
+  return `${toOff ? t.until_off : t.until_on} ${duration(at * 30 * 60000 - msSinceMidnight, t)}`;
 }
 
 /** The now cursor with a label above it: the exact time (no seconds) and, when
