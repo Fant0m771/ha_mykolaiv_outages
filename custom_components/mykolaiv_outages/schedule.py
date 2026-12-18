@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, time, timedelta
@@ -9,6 +10,8 @@ from enum import StrEnum
 from typing import Any
 
 from .const import EMERGENCY_QUEUE_TYPES, GPV_QUEUE_TYPE, TIME_ZONE
+
+_LOGGER = logging.getLogger(__name__)
 
 
 class SlotKind(StrEnum):
@@ -27,6 +30,7 @@ class SlotKind(StrEnum):
 SOURCE_KINDS = {
     "ENABLE": SlotKind.ON,
     "PROBABLY_OFF": SlotKind.POSSIBLE,
+    "POSSIBLE_OUTAGE": SlotKind.POSSIBLE,
     "OFF": SlotKind.OFF,
     "SURE_OFF": SlotKind.CONFIRMED,
 }
@@ -87,7 +91,7 @@ def _timestamp(value: Any) -> datetime:
 
 
 def parse_queues(rows: list[dict[str, Any]]) -> dict[str, Queue]:
-    """Return active schedule queues by name."""
+    """Return active schedule queues by name; skip any row we cannot use."""
     queues: dict[str, Queue] = {}
     for row in rows:
         if (
@@ -96,11 +100,15 @@ def parse_queues(rows: list[dict[str, Any]]) -> dict[str, Queue]:
             or not row["name"]
             or row.get("type_id") != GPV_QUEUE_TYPE
         ):
-            raise ValueError("Unexpected queue format")
+            _LOGGER.warning("Skipping unexpected schedule queue row: %r", row)
+            continue
         if row.get("deleted"):
             continue
         if row["name"] in queues:
-            raise ValueError("Duplicate queue names")
+            _LOGGER.warning(
+                "Duplicate schedule queue name %r; keeping the first", row["name"]
+            )
+            continue
         queues[row["name"]] = Queue(
             id=row["id"], name=row["name"], live_off=bool(row.get("enabled"))
         )
@@ -117,7 +125,8 @@ def parse_emergency(rows: list[dict[str, Any]]) -> dict[int, Queue]:
             or not row["name"]
             or row.get("type_id") not in EMERGENCY_QUEUE_TYPES
         ):
-            raise ValueError("Unexpected emergency queue format")
+            _LOGGER.warning("Skipping unexpected emergency queue row: %r", row)
+            continue
         if not row.get("deleted"):
             queues[row["id"]] = Queue(
                 id=row["id"],
@@ -152,7 +161,15 @@ def parse_source(
     fetched: datetime,
     emergency_rows: list[dict[str, Any]] | None = None,
 ) -> SourceData:
-    """Validate all responses; any unknown shape is rejected."""
+    """Build the timeline from the operator's responses.
+
+    The reference data (queues, the half-hour grid) must be well formed, but the
+    schedule itself is parsed defensively: a single bad schedule row or slot is
+    skipped instead of discarding the whole schedule, and an unrecognised slot
+    type is treated as a possible outage rather than a hard error. This keeps a
+    new operator type (a field or value we have never seen) from taking the
+    integration offline; everything skipped is logged so it can be mapped later.
+    """
     queues = parse_queues(queue_rows)
     emergency = parse_emergency(emergency_rows or [])
     slots = parse_time_series(time_series_rows)
@@ -160,32 +177,56 @@ def parse_source(
     days: dict[date, dict[int, list[SlotKind]]] = {}
     updated: datetime | None = None
     for schedule in schedule_rows:
-        local = _timestamp(schedule.get("from")).astimezone(TIME_ZONE)
+        try:
+            local = _timestamp(schedule.get("from")).astimezone(TIME_ZONE)
+        except ValueError:
+            _LOGGER.warning(
+                "Skipping schedule with invalid 'from': %r", schedule.get("from")
+            )
+            continue
         if local.time() != time():
-            raise ValueError("Schedule does not start at midnight")
+            _LOGGER.warning(
+                "Skipping schedule that does not start at midnight: %s", local
+            )
+            continue
         series = schedule.get("series")
         if not isinstance(series, list):
-            raise ValueError("Unexpected schedule format")
+            _LOGGER.warning(
+                "Skipping schedule for %s: 'series' is not a list", local.date()
+            )
+            continue
         day = days.setdefault(local.date(), {})
         for item in series:
             if (
                 not isinstance(item, dict)
                 or item.get("time_series_id") not in slots
                 or type(item.get("outage_queue_id")) is not int
-                or item.get("type") not in SOURCE_KINDS
             ):
-                raise ValueError("Unexpected schedule slot")
+                _LOGGER.warning("Skipping malformed schedule slot: %r", item)
+                continue
             if item["outage_queue_id"] not in queue_ids:
                 continue
+            raw_type = item.get("type")
+            kind = SOURCE_KINDS.get(raw_type) if isinstance(raw_type, str) else None
+            if kind is None:
+                _LOGGER.warning(
+                    "Unknown schedule slot type %r; treating it as a possible outage",
+                    raw_type,
+                )
+                kind = SlotKind.POSSIBLE
             kinds = day.setdefault(item["outage_queue_id"], [SlotKind.ON] * 48)
             index = slots[item["time_series_id"]]
-            kind = SOURCE_KINDS[item["type"]]
             if PRIORITY.index(kind) > PRIORITY.index(kinds[index]):
                 kinds[index] = kind
-            # A missing timestamp must not discard an otherwise valid schedule.
-            if isinstance(item.get("updated_at"), str):
-                stamp = _timestamp(item["updated_at"])
-                updated = stamp if updated is None else max(updated, stamp)
+            # A missing or invalid timestamp must not discard an otherwise valid slot.
+            stamp_raw = item.get("updated_at")
+            if isinstance(stamp_raw, str):
+                try:
+                    stamp = _timestamp(stamp_raw)
+                except ValueError:
+                    _LOGGER.warning("Ignoring invalid slot 'updated_at': %r", stamp_raw)
+                else:
+                    updated = stamp if updated is None else max(updated, stamp)
     return SourceData(
         queues=queues,
         emergency=emergency,

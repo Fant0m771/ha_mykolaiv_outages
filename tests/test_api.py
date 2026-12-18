@@ -41,14 +41,16 @@ async def test_transport_errors(hass, aioclient_mock, kwargs, reason):
     assert err.value.reason == reason
 
 
-async def test_invalid_schedule_is_reported(
+async def test_bad_schedule_row_does_not_fail_fetch(
     hass, aioclient_mock, queues, time_series, emergency
 ):
+    # A malformed schedule row is skipped, not reported as a fatal error, so one
+    # new operator quirk cannot take the integration offline.
     bad = [{"from": "bad", "series": []}]
     mock_source(aioclient_mock, queues, time_series, bad, emergency)
-    with pytest.raises(MykolaivApiError) as err:
-        await api(hass).async_get_source()
-    assert err.value.reason == "invalid"
+    data = await api(hass).async_get_source()
+    assert data.days == {}
+    assert data.queues["1.1"].live_off is True
 
 
 async def test_address_directory(hass, aioclient_mock):

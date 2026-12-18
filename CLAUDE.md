@@ -47,7 +47,18 @@ one bug (calendar description class) and one outdated README example (Telegram
 
 - Never infer data the operator did not publish: an unpublished day is
   `unknown`, an outage that reaches the end of the published horizon has an
-  unknown end. `PROBABLY_OFF` ("power possible") is not an outage.
+  unknown end. `PROBABLY_OFF` and `POSSIBLE_OUTAGE` ("power possible") are not
+  outages.
+- Parse the schedule defensively: the operator adds new fields and slot types
+  without notice (it added `POSSIBLE_OUTAGE` in Dec 2026, which the old strict
+  parser rejected, taking the schedule offline for a day). A single bad schedule
+  row or slot is skipped, and an unknown slot `type` is treated as a possible
+  outage (the conservative choice — it never fires a false restoration and the
+  live `power`/`emergency_power` statuses, which drive users' automations, come
+  from a separate `live_off` flag, not the slot type). Everything skipped is
+  logged via `_LOGGER.warning` so it can be mapped. Only the reference data
+  (queues and the half-hour grid) still fails hard, because nothing can be
+  placed without it.
 - Keep entity keys, unique IDs and attribute names stable; they are used by
   users' automations, the card and the blueprint.
 - Minimum Home Assistant is 2025.1 (`hacs.json`). Code must work on it and on

@@ -73,6 +73,19 @@ def test_priority_and_unknown_queues(queues, time_series):
     ]
 
 
+def test_possible_outage_is_possible_not_an_outage(queues, time_series):
+    # The operator added POSSIBLE_OUTAGE windows that overlay the real OFF slots;
+    # they are possible, never a reported outage, and OFF still wins its slot.
+    series = [
+        slot(14, 0, "POSSIBLE_OUTAGE"),
+        slot(14, 1, "POSSIBLE_OUTAGE"),
+        slot(14, 1, "OFF"),
+    ]
+    source = parse(queues, time_series, [schedule(TODAY, series)])
+    assert source.slots("1.1", TODAY)[:2] == [SlotKind.POSSIBLE, SlotKind.OFF]
+    assert text(source, "1.1") == "00:30–01:00"
+
+
 def test_schedules_for_one_day_are_merged(queues, time_series):
     source = parse(
         queues,
@@ -87,33 +100,57 @@ def test_deleted_queues_are_hidden(queues, time_series):
     assert "1.1" not in parse(queues, time_series, []).queues
 
 
+def test_unknown_slot_type_becomes_possible(queues, time_series):
+    # A type we have never seen must never crash the fetch; show it as possible.
+    series = [slot(14, 0, "MAYBE"), slot(14, 1, "OFF")]
+    source = parse(queues, time_series, [schedule(TODAY, series)])
+    assert source.slots("1.1", TODAY)[:2] == [SlotKind.POSSIBLE, SlotKind.OFF]
+    # Only the real OFF slot counts as a reported outage.
+    assert text(source, "1.1") == "00:30–01:00"
+
+
 @pytest.mark.parametrize(
     "change",
     [
-        {"from": "2026-10-16T22:00:00Z"},
-        {"from": "2026-10-17"},
+        {"from": "2026-10-16T22:00:00Z"},  # not local midnight
+        {"from": "2026-10-17"},  # no time zone
         {"from": None},
+        {"from": "bad"},
         {"series": None},
-        {"series": [slot(14, 0, "MAYBE")]},
-        {"series": [slot(14, 60)]},
-        {"series": ["x"]},
+        {"series": "x"},
     ],
 )
-def test_invalid_schedule(queues, time_series, change):
-    row = {**schedule(TODAY, []), **change}
-    with pytest.raises(ValueError):
-        parse(queues, time_series, [row])
+def test_bad_schedule_row_is_skipped(queues, time_series, change):
+    # A bad row is dropped; a good row for the same day still parses.
+    bad = {**schedule(TODAY, []), **change}
+    good = schedule(TODAY, [slot(14, 0)])
+    source = parse(queues, time_series, [bad, good])
+    assert text(source, "1.1") == "00:00–00:30"
 
 
-def test_invalid_reference_data(queues, time_series):
+@pytest.mark.parametrize("bad", [["x"], [slot(14, 60)], [{"outage_queue_id": 14}]])
+def test_malformed_slot_is_skipped(queues, time_series, bad):
+    series = [*bad, slot(14, 5, "OFF")]
+    source = parse(queues, time_series, [schedule(TODAY, series)])
+    assert text(source, "1.1") == "02:30–03:00"  # index 5 = 02:30–03:00
+
+
+def test_bad_queue_rows_are_skipped(queues, time_series):
+    # Duplicate name keeps the first; a foreign-type row is dropped; others survive.
+    dup = {**queues[0], "id": 500}
+    foreign = {**queues[0], "name": "9.9", "type_id": 1}
+    source = parse([*queues, dup, foreign], time_series, [])
+    assert source.queues["1.1"].id == queues[0]["id"]
+    assert "9.9" not in source.queues
+    assert set(source.queues) == {f"{a}.{b}" for a in range(1, 7) for b in (1, 2)}
+
+
+def test_invalid_reference_data_still_fails(queues, time_series):
+    # The half-hour grid must be well formed; without it nothing can be placed.
     with pytest.raises(ValueError, match="Time series"):
         parse(queues, time_series[:-1], [])
     with pytest.raises(ValueError, match="time series format"):
         parse(queues, [{**time_series[0], "start": "1:00"}, *time_series[1:]], [])
-    with pytest.raises(ValueError, match="Duplicate"):
-        parse([*queues, {**queues[0], "id": 500}], time_series, [])
-    with pytest.raises(ValueError, match="queue format"):
-        parse([{**queues[0], "type_id": 1}], time_series, [])
 
 
 def test_dst_fall_back_day_has_25_hours(queues, time_series):
